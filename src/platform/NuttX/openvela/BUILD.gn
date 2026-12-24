@@ -1,0 +1,59 @@
+# Copyright (c) 2026 Project CHIP Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Openvela build root for libchipnuttx.a.
+#
+# Replaces the upstream config/nuttx/chip-gn target for the openvela build:
+# same library, but the application data model is selected by the integrator
+# (chip_openvela_data_model, a chip_data_model target; the integrator's build
+# defaults it to lighting-app) instead of being hardcoded here.
+
+import("//build_overrides/build.gni")
+import("//build_overrides/chip.gni")
+
+import("${chip_root}/build/chip/tests.gni")
+
+assert(current_os == "nuttx")
+
+declare_args() {
+  # GN label of the chip_data_model target to embed in libchipnuttx.a, e.g.
+  # "//examples/lighting-app/lighting-common:lighting-common".  The
+  # integrator's build sets this in args.gn.
+  chip_openvela_data_model = ""
+}
+
+assert(chip_openvela_data_model != "",
+       "chip_openvela_data_model must name the chip_data_model target to build")
+
+static_library("openvela-nuttx") {
+  output_name = "libchipnuttx"
+
+  public_deps = [
+    chip_openvela_data_model,
+    "${chip_root}/examples/platform/linux:app-main",
+    "${chip_root}/src/lib",
+  ]
+
+  if (chip_build_tests) {
+    public_deps += [ "${chip_root}/src:tests" ]
+  }
+
+  output_dir = "${root_out_dir}/lib"
+
+  complete_static_lib = true
+}
+
+group("default") {
+  deps = [ ":openvela-nuttx" ]
+}

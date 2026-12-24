@@ -26,6 +26,10 @@ declare_args() {
   chip_device_platform = "auto"
   chip_platform_target = ""
 
+  # Select the openvela overlay of the NuttX device layer
+  # (src/platform/NuttX/openvela) instead of the upstream NuttX files.
+  chip_device_platform_nuttx_openvela = false
+
   # Substitute fake platform when building with chip_device_platform=auto.
   chip_fake_platform = false
 }
@@ -251,10 +255,17 @@ declare_args() {
   # Overridable for custom platforms ("external" or "none") as well as
   # individually overridable
   if (_chip_device_layer != "none" && chip_device_platform != "external") {
-    chip_ble_platform_config_include =
-        "<platform/" + _chip_device_layer + "/BlePlatformConfig.h>"
-    chip_device_platform_config_include =
-        "<platform/" + _chip_device_layer + "/CHIPDevicePlatformConfig.h>"
+    if (chip_device_platform_nuttx_openvela) {
+      chip_ble_platform_config_include =
+          "<platform/NuttX/openvela/BlePlatformConfig.h>"
+      chip_device_platform_config_include =
+          "<platform/NuttX/openvela/CHIPDevicePlatformConfig.h>"
+    } else {
+      chip_ble_platform_config_include =
+          "<platform/" + _chip_device_layer + "/BlePlatformConfig.h>"
+      chip_device_platform_config_include =
+          "<platform/" + _chip_device_layer + "/CHIPDevicePlatformConfig.h>"
+    }
     chip_platform_config_include =
         "<platform/" + _chip_device_layer + "/CHIPPlatformConfig.h>"
     chip_inet_platform_config_include =

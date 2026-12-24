@@ -38,35 +38,58 @@ static_library("NuttX") {
     "../DeviceSafeQueue.h",
     "../GLibTypeDeleter.h",
     "../SingletonConfigurationManager.cpp",
-    "CHIPDevicePlatformConfig.h",
-    "CHIPDevicePlatformEvent.h",
     "CHIPLinuxStorage.cpp",
     "CHIPLinuxStorage.h",
     "CHIPLinuxStorageIni.cpp",
     "CHIPLinuxStorageIni.h",
     "CHIPPlatformConfig.h",
-    "ConfigurationManagerImpl.cpp",
     "ConfigurationManagerImpl.h",
-    "ConnectivityManagerImpl.cpp",
-    "ConnectivityManagerImpl.h",
     "ConnectivityUtils.cpp",
     "ConnectivityUtils.h",
     "DeviceInstanceInfoProviderImpl.cpp",
     "DeviceInstanceInfoProviderImpl.h",
-    "DiagnosticDataProviderImpl.cpp",
     "DiagnosticDataProviderImpl.h",
     "InetPlatformConfig.h",
-    "KeyValueStoreManagerImpl.cpp",
-    "KeyValueStoreManagerImpl.h",
-    "NetworkCommissioningDriver.h",
-    "NetworkCommissioningEthernetDriver.cpp",
-    "PlatformManagerImpl.cpp",
     "PlatformManagerImpl.h",
     "PosixConfig.cpp",
     "PosixConfig.h",
     "SystemPlatformConfig.h",
     "SystemTimeSupport.cpp",
   ]
+
+  # With chip_device_platform_nuttx_openvela only the implementations that
+  # differ for openvela come from openvela/; the rest of the device layer is
+  # the upstream src/platform/NuttX code (CHIP_DEVICE_LAYER_TARGET stays
+  # NuttX and src/platform/BUILD.gn redirects just the changed headers via
+  # EXTERNAL_*_HEADER).
+  if (chip_device_platform_nuttx_openvela) {
+    sources += [
+      "openvela/CHIPDevicePlatformConfig.h",
+      "openvela/CHIPDevicePlatformEvent.h",
+      "openvela/ConfigurationManagerImpl.cpp",
+      "openvela/ConnectivityManagerImpl.cpp",
+      "openvela/ConnectivityManagerImpl.h",
+      "openvela/DiagnosticDataProviderImpl.cpp",
+      "openvela/NetworkCommissioningDriver.h",
+      "openvela/NetworkCommissioningEthernetDriver.cpp",
+      "openvela/PlatformManagerImpl.cpp",
+    ]
+    include_dirs = [ "openvela" ]
+  } else {
+    sources += [
+      "CHIPDevicePlatformConfig.h",
+      "CHIPDevicePlatformEvent.h",
+      "ConfigurationManagerImpl.cpp",
+      "ConnectivityManagerImpl.cpp",
+      "ConnectivityManagerImpl.h",
+      "DiagnosticDataProviderImpl.cpp",
+      "KeyValueStoreManagerImpl.cpp",
+      "KeyValueStoreManagerImpl.h",
+      "NetworkCommissioningDriver.h",
+      "NetworkCommissioningEthernetDriver.cpp",
+      "PlatformManagerImpl.cpp",
+    ]
+  }
 
   deps = [
     "${chip_root}/src/app:app_config",
@@ -81,24 +104,32 @@ static_library("NuttX") {
   }
 
   if (chip_enable_ble) {
-    sources += [
-      "BLEManagerImpl.cpp",
-      "BLEManagerImpl.h",
-      "BlePlatformConfig.h",
-      "bluez/AdapterIterator.cpp",
-      "bluez/AdapterIterator.h",
-      "bluez/BluezAdvertisement.cpp",
-      "bluez/BluezAdvertisement.h",
-      "bluez/BluezConnection.cpp",
-      "bluez/BluezConnection.h",
-      "bluez/BluezEndpoint.cpp",
-      "bluez/BluezEndpoint.h",
-      "bluez/BluezObjectIterator.h",
-      "bluez/BluezObjectList.h",
-      "bluez/ChipDeviceScanner.cpp",
-      "bluez/ChipDeviceScanner.h",
-      "bluez/Types.h",
-    ]
+    if (chip_device_platform_nuttx_openvela) {
+      sources += [
+        "openvela/BLEManagerImpl.cpp",
+        "openvela/BLEManagerImpl.h",
+        "openvela/BlePlatformConfig.h",
+      ]
+    } else {
+      sources += [
+        "BLEManagerImpl.cpp",
+        "BLEManagerImpl.h",
+        "BlePlatformConfig.h",
+        "bluez/AdapterIterator.cpp",
+        "bluez/AdapterIterator.h",
+        "bluez/BluezAdvertisement.cpp",
+        "bluez/BluezAdvertisement.h",
+        "bluez/BluezConnection.cpp",
+        "bluez/BluezConnection.h",
+        "bluez/BluezEndpoint.cpp",
+        "bluez/BluezEndpoint.h",
+        "bluez/BluezObjectIterator.h",
+        "bluez/BluezObjectList.h",
+        "bluez/ChipDeviceScanner.cpp",
+        "bluez/ChipDeviceScanner.h",
+        "bluez/Types.h",
+      ]
+    }
   }
 
   public_deps = [
@@ -139,13 +170,13 @@ static_library("NuttX") {
   }
 
   if (chip_enable_wifi) {
-    sources += [ "NetworkCommissioningWiFiDriver.cpp" ]
-
-    public_deps += [ "dbus/wpa" ]
-  }
-
-  if (chip_enable_ble) {
-    public_deps += [ "dbus/bluez" ]
+    if (chip_device_platform_nuttx_openvela) {
+      sources += [ "openvela/NetworkCommissioningWiFiDriver.cpp" ]
+    } else {
+      # No dbus/wpa public_deps: the dbus/ sources are not part of this
+      # checkout, and the openvela overlay does not use wpa_supplicant.
+      sources += [ "NetworkCommissioningWiFiDriver.cpp" ]
+    }
   }
 }
 

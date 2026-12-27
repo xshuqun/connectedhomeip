@@ -70,8 +70,9 @@ static_library("NuttX") {
       "openvela/ConnectivityManagerImpl.cpp",
       "openvela/ConnectivityManagerImpl.h",
       "openvela/DiagnosticDataProviderImpl.cpp",
+      "openvela/KeyValueStoreManagerImpl.cpp",
+      "openvela/KeyValueStoreManagerImpl.h",
       "openvela/NetworkCommissioningDriver.h",
-      "openvela/NetworkCommissioningEthernetDriver.cpp",
       "openvela/PlatformManagerImpl.cpp",
     ]
     include_dirs = [ "openvela" ]
@@ -85,9 +86,9 @@ static_library("NuttX") {
       "DiagnosticDataProviderImpl.cpp",
       "KeyValueStoreManagerImpl.cpp",
       "KeyValueStoreManagerImpl.h",
+      "PlatformManagerImpl.cpp",
       "NetworkCommissioningDriver.h",
       "NetworkCommissioningEthernetDriver.cpp",
-      "PlatformManagerImpl.cpp",
     ]
   }
 

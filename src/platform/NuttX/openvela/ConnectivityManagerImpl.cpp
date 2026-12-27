@@ -326,9 +326,6 @@ CHIP_ERROR ConnectivityManagerImpl::_Init()
     mpConnectCallback = nullptr;
     mpScanCallback    = nullptr;
 
-    // No Ethernet probe here: the RTL8710F is a WiFi-only part, so there is no
-    // eth interface to look for and the failure was only noise.
-
     // Initialize the generic base classes that require it.
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD
     GenericConnectivityManagerImpl_Thread<ConnectivityManagerImpl>::_Init();

@@ -126,10 +126,6 @@ if (chip_device_platform != "none" && chip_device_platform != "external") {
     header = "CHIPDeviceBuildConfig.h"
     header_dir = "platform"
 
-    # CHIP_DEVICE_CONFIG_ENABLE_WPA means "the WiFi backend is wpa_supplicant
-    # over D-Bus".  The openvela NuttX overlay has neither, and its WiFi driver
-    # drives the WLAN netdev with wireless-extensions ioctls instead, so WiFi
-    # being enabled there must not pull in the Linux wpa_supplicant paths.
     chip_device_config_enable_wpa =
         chip_enable_wifi && chip_device_platform != "darwin" &&
         !(chip_device_platform == "nuttx" &&
@@ -359,20 +355,18 @@ if (chip_device_platform != "none" && chip_device_platform != "external") {
       device_layer_target_define = "NUTTX"
       defines += [ "CHIP_DEVICE_CONFIG_ENABLE_WIFI=${chip_enable_wifi}" ]
       if (chip_device_platform_nuttx_openvela) {
-        # Keep CHIP_DEVICE_LAYER_TARGET=NuttX so that unchanged device layer
-        # headers are reused straight from src/platform/NuttX; only the
-        # headers that really differ are taken from the openvela overlay (and
-        # the KVS declaration from the integration).
         defines += [
           "CHIP_DEVICE_LAYER_TARGET=NuttX",
           "CHIP_DEVICE_CONFIG_ENABLE_CHIPOBLE=${chip_enable_ble}",
           "EXTERNAL_BLEMANAGERIMPL_HEADER=<platform/NuttX/openvela/BLEManagerImpl.h>",
           "EXTERNAL_CHIPDEVICEPLATFORMEVENT_HEADER=<platform/NuttX/openvela/CHIPDevicePlatformEvent.h>",
           "EXTERNAL_CONNECTIVITYMANAGERIMPL_HEADER=<platform/NuttX/openvela/ConnectivityManagerImpl.h>",
-          "EXTERNAL_KEYVALUESTOREMANAGERIMPL_HEADER=<matter_kvs.h>",
+          "EXTERNAL_KEYVALUESTOREMANAGERIMPL_HEADER=<platform/NuttX/openvela/KeyValueStoreManagerImpl.h>",
         ]
       } else {
-        defines += [ "CHIP_DEVICE_LAYER_TARGET=NuttX" ]
+        defines += [ "CHIP_DEVICE_LAYER_TARGET=NuttX",
+                     "CHIP_DEVICE_CONFIG_ENABLE_ETHERNET=${chip_enable_ethernet}" ]
+        chip_device_platform_nuttx_openvela = false
       }
     } else {
       device_layer_target_define = ""

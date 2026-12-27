@@ -30,21 +30,18 @@
 
 #if CHIP_DEVICE_CONFIG_ENABLE_CHIPOBLE
 
-/* CONFIG_BT_MAX_CONN and friends come from the NuttX configuration, and have
- * to be visible before the zblue headers: their structures are sized from
- * those macros (BT_GATT_CCC_MAX, for one).
- */
-#include <nuttx/config.h>
-
-#include <bluetooth/bluetooth.h>
-#include <bluetooth/conn.h>
-#include <bluetooth/gatt.h>
+#include <matter_ble.h>
 
 #include <lib/support/BitFlags.h>
 
 namespace chip {
 namespace DeviceLayer {
 namespace Internal {
+
+/* Runs on the Bluetooth host threads: turns matter_ble_event notifications
+ * into ChipDeviceEvents (see BLEManagerImpl.cpp).
+ */
+void BleEventHandler(uint16_t event, matter_ble_conn_t conn, uint16_t value, const void * data, uint16_t len);
 
 using namespace chip::Ble;
 
@@ -105,9 +102,7 @@ private:
     BitFlags<Flags> mFlags;
     CHIPoBLEServiceMode mServiceMode;
     uint16_t mMatterConnNum;
-    bool mSubscribedConns[CONFIG_BT_MAX_CONN];
-    bt_gatt_indicate_params mIndicateParams[CONFIG_BT_MAX_CONN];
-    struct bt_conn_cb mConnCallbacks;
+    bool mSubscribedConns[MATTER_BLE_MAX_CONNECTIONS];
 
     void DriveBLEState(void);
     CHIP_ERROR PrepareAdvertisingData(void);
@@ -120,31 +115,22 @@ private:
     CHIP_ERROR HandleRXCharWrite(const ChipDeviceEvent * event);
     CHIP_ERROR HandleTXCharCCCDWrite(const ChipDeviceEvent * event);
     CHIP_ERROR HandleTXCharComplete(const ChipDeviceEvent * event);
-    bool IsSubscribed(struct bt_conn * conn);
-    bool SetSubscribed(struct bt_conn * conn);
-    bool UnsetSubscribed(struct bt_conn * conn);
+    bool IsSubscribed(matter_ble_conn_t conn);
+    bool SetSubscribed(matter_ble_conn_t conn);
+    bool UnsetSubscribed(matter_ble_conn_t conn);
 
     static void DriveBLEState(intptr_t arg);
     static void HandleSlowBLEAdvertisementInterval(System::Layer * layer, void * param);
-
-    // Below callbacks run from the Bluetooth host context.
-    static void HandleTXIndicated(struct bt_conn * conn, bt_gatt_indicate_params * params, uint8_t err);
-    static void HandleConnect(struct bt_conn * conn, uint8_t err);
-    static void HandleDisconnect(struct bt_conn * conn, uint8_t reason);
 
     // ===== Members for internal use by the following friends.
 
     friend BLEManager & BLEMgr(void);
     friend BLEManagerImpl & BLEMgrImpl(void);
+    friend void BleEventHandler(uint16_t event, matter_ble_conn_t conn, uint16_t value, const void * data, uint16_t len);
 
     static BLEManagerImpl sInstance;
 
 public:
-    // Below callbacks are public in order to be visible from the global scope.
-    static ssize_t HandleRXWrite(struct bt_conn * conn, const struct bt_gatt_attr * attr, const void * buf, uint16_t len,
-                                 uint16_t offset, uint8_t flags);
-    static ssize_t HandleTXCCCWrite(struct bt_conn * conn, const struct bt_gatt_attr * attr, uint16_t value);
-
     /* The application harness this platform reuses (examples/platform/linux,
      * pulled in by config/nuttx/chip-gn) selects a BlueZ adapter at startup.
      * The call is part of that harness, not of the BLEManager interface, so it

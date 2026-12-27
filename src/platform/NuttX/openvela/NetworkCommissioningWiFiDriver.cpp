@@ -46,6 +46,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -182,6 +183,36 @@ bool HasInterfaceAddress(int sock, const char * ifName)
     return addr->sin_addr.s_addr != htonl(INADDR_ANY) && addr->sin_addr.s_addr != 0;
 }
 
+bool HasIPv6LinkLocalAddress(const char * ifName)
+{
+    struct ifaddrs * ifaddr = nullptr;
+    bool found              = false;
+
+    if (getifaddrs(&ifaddr) != 0)
+    {
+        return false;
+    }
+
+    for (struct ifaddrs * ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
+    {
+        if (ifa->ifa_name == nullptr || ifa->ifa_addr == nullptr || strcmp(ifa->ifa_name, ifName) != 0 ||
+            ifa->ifa_addr->sa_family != AF_INET6)
+        {
+            continue;
+        }
+
+        const auto * sin6 = reinterpret_cast<const struct sockaddr_in6 *>(ifa->ifa_addr);
+        if (IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr))
+        {
+            found = true;
+            break;
+        }
+    }
+
+    freeifaddrs(ifaddr);
+    return found;
+}
+
 /* Runs on its own thread once the station has associated: the NuttX stack does
  * not start DHCP by itself (netinit only does so in its boot-time
  * netinit_net_bringup(), which bails out here because the SSID is provisioned
@@ -235,11 +266,17 @@ void * AddressConfigThread(void * arg)
     }
 
 #ifdef CONFIG_NET_ICMPv6_AUTOCONF
-    /* Assign the link-local address and listen for router advertisements, as
-     * netinit does after a join.  Idempotent if the startup call already put
-     * the link-local address in place.
+    /* Only run autoconfiguration when the interface has no link-local address.
+     * It assigns the link-local address, but also starts another round of
+     * neighbor discovery and waits for a Router Advertisement, which is
+     * redundant when the address already exists (the normal case on a
+     * re-association).
      */
-    if (netlib_icmpv6_autoconfiguration(ifName) < 0)
+    if (HasIPv6LinkLocalAddress(ifName))
+    {
+        ChipLogProgress(NetworkProvisioning, "WiFi driver: %s already has an IPv6 link-local address", ifName);
+    }
+    else if (netlib_icmpv6_autoconfiguration(ifName) < 0)
     {
         ChipLogError(NetworkProvisioning, "WiFi driver: IPv6 autoconfiguration on %s failed: %d", ifName, errno);
     }

@@ -159,8 +159,6 @@ private:
 #endif
 
 public:
-    const char * GetEthernetIfName() { return (mEthIfName[0] == '\0') ? nullptr : mEthIfName; }
-
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
     const char * GetWiFiIfName() { return (sWiFiIfName[0] == '\0') ? nullptr : sWiFiIfName; }
 #endif
@@ -234,9 +232,6 @@ private:
     static ConnectivityManagerImpl sInstance;
 
     // ===== Private members reserved for use by this class only.
-
-    // Empty: this is a WiFi-only part, so no Ethernet interface is probed.
-    char mEthIfName[Inet::InterfaceId::kMaxIfNameLength] = { 0 };
 
 #if CHIP_DEVICE_CONFIG_ENABLE_WPA
     ConnectivityManager::WiFiStationMode mWiFiStationMode;

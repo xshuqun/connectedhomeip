@@ -18,26 +18,15 @@
 /**
  *    @file
  *          Platform-specific configuration overrides for the CHIP BLE
- *          Layer on NuttX boards that run the zblue Bluetooth host.
+ *          Layer on NuttX boards that run the openvela Bluetooth port.
  *
  */
 
 #pragma once
 
-/* zblue's connection object.  Only forward declared: this header is included
- * by the generic BLE layer, which must not drag in the Bluetooth host headers
- * (and their CONFIG_* requirements) everywhere.
- */
-#ifdef __cplusplus
-extern "C" {
-#endif
-struct bt_conn;
-#ifdef __cplusplus
-}
-#endif
-
 // ==================== Platform Adaptations ====================
-#define BLE_CONNECTION_OBJECT struct bt_conn *
+/* Opaque BLE connection handle (matter_ble_conn_t in the porting layer). */
+#define BLE_CONNECTION_OBJECT void *
 #define BLE_CONNECTION_UNINITIALIZED nullptr
 
 // ========== Platform-specific Configuration Overrides =========

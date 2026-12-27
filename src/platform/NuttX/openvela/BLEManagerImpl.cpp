@@ -46,7 +46,7 @@
 #include <lib/support/logging/CHIPLogging.h>
 #include <platform/ConfigurationManager.h>
 #include <platform/ConnectivityManager.h>
-#include <platform_port.h>
+#include <matter_ble.h>
 #include <system/SystemError.h>
 
 #include <cstring>
@@ -64,57 +64,25 @@ namespace Internal {
 
 namespace {
 
-constexpr uint8_t kAdvertisingFlags = BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR;
+/* HCI status / reason codes used below (Bluetooth Core spec values, not part
+ * of the Bluetooth stack API).
+ */
+constexpr uint8_t kHciErrSuccess           = 0x00;
+constexpr uint8_t kHciErrRemoteUserTermConn = 0x13;
+constexpr uint8_t kHciErrLocalhostTermConn = 0x16;
 
-/* zblue reports failures as the usual negative errno values.  CHIP's
- * System::MapErrorZephyr() is exactly this, but it only exists when the CHIP
- * system layer itself is built for Zephyr (__ZEPHYR__); here only the
+constexpr uint16_t kCccIndicateValue  = 0x0002;
+constexpr uint16_t kChipoBleServiceUuid = 0xFFF6;
+
+/* The Bluetooth stack reports failures as the usual negative errno values.
+ * CHIP's System::MapErrorZephyr() is exactly this, but it only exists when the
+ * CHIP system layer itself is built for Zephyr (__ZEPHYR__); here only the
  * Bluetooth host is Zephyr's, so map the error locally.
  */
 inline CHIP_ERROR MapBleError(int err)
 {
     return err == 0 ? CHIP_NO_ERROR : CHIP_ERROR_POSIX(-err);
 }
-
-/* CHIPoBLE service: 0xFFF6 (16-bit) carrying two 128-bit characteristics,
- * C1 (RX, write) and C2 (TX, indicate).
- */
-bt_uuid_16 UUID16_CHIPoBLEService = BT_UUID_INIT_16(0xFFF6);
-
-const bt_uuid_128 UUID128_CHIPoBLEChar_RX =
-    BT_UUID_INIT_128(0x11, 0x9D, 0x9F, 0x42, 0x9C, 0x4F, 0x9F, 0x95, 0x59, 0x45, 0x3D, 0x26, 0xF5, 0x2E, 0xEE, 0x18);
-const bt_uuid_128 UUID128_CHIPoBLEChar_TX =
-    BT_UUID_INIT_128(0x12, 0x9D, 0x9F, 0x42, 0x9C, 0x4F, 0x9F, 0x95, 0x59, 0x45, 0x3D, 0x26, 0xF5, 0x2E, 0xEE, 0x18);
-
-/* The Zephyr 3.0 `_bt_gatt_ccc' flavour of the CCC descriptor, with the write
- * callback zblue 3.0.1 provides for it (bt_gatt_ccc_managed_user_data and the
- * matching BT_GATT_CCC_MANAGED_USER_DATA_INIT arrived later).
- */
-_bt_gatt_ccc CHIPoBLEChar_TX_CCC = BT_GATT_CCC_INITIALIZER(nullptr, BLEManagerImpl::HandleTXCCCWrite, nullptr);
-
-// clang-format off
-
-bt_gatt_attr sChipoBleAttributes[] = {
-    BT_GATT_PRIMARY_SERVICE(&UUID16_CHIPoBLEService.uuid),
-        BT_GATT_CHARACTERISTIC(&UUID128_CHIPoBLEChar_RX.uuid,
-                               BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                               BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
-                               nullptr, BLEManagerImpl::HandleRXWrite, nullptr),
-        BT_GATT_CHARACTERISTIC(&UUID128_CHIPoBLEChar_TX.uuid,
-                               BT_GATT_CHRC_INDICATE,
-                               BT_GATT_PERM_NONE,
-                               nullptr, nullptr, nullptr),
-        BT_GATT_CCC_MANAGED(&CHIPoBLEChar_TX_CCC, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
-};
-
-bt_gatt_service sChipoBleService = BT_GATT_SERVICE(sChipoBleAttributes);
-
-// clang-format on
-
-/* The TX characteristic *declaration*: bt_gatt_indicate() accepts a
- * characteristic and resolves the value handle (and hence the CCC) itself.
- */
-constexpr int kCHIPoBLE_TX_Char_AttributeIndex = 3;
 
 /* Service data of the advertisement: the CHIPoBLE 16-bit UUID followed by the
  * device identification info (opcode, discriminator, VID, PID, flags).
@@ -128,9 +96,6 @@ struct ServiceData
 static_assert(sizeof(ServiceData) == 10, "Unexpected size of BLE advertising data!");
 
 ServiceData sServiceData;
-bt_data sAdvertisingData[2];
-bt_data sScanResponseData[1];
-size_t sScanResponseDataLen = 0;
 
 /* -------------------------------------------------------------------------
  * Bridge from the Bluetooth host's threads to the CHIP event loop.
@@ -161,7 +126,7 @@ struct HostEvent
      * switch in HostEventThread(), and every GATT callback is silently dropped.
      */
     uint16_t type; /**< DeviceEventType value */
-    struct bt_conn * conn;
+    matter_ble_conn_t conn;
     uint16_t value;
     chip::System::PacketBuffer * data;
 };
@@ -175,7 +140,7 @@ size_t sHostEventTail = 0;
 sem_t sHostEventSem;
 pthread_mutex_t sHostEventLock = PTHREAD_MUTEX_INITIALIZER;
 
-bool QueueHostEvent(uint16_t type, struct bt_conn * conn, uint16_t value, chip::System::PacketBuffer * data)
+bool QueueHostEvent(uint16_t type, matter_ble_conn_t conn, uint16_t value, chip::System::PacketBuffer * data)
 {
     bool queued = false;
 
@@ -279,7 +244,7 @@ void * HostEventThread(void * arg)
             }
             if (hostEvent.conn != nullptr)
             {
-                bt_conn_unref(hostEvent.conn);
+                matter_ble_conn_unref(hostEvent.conn);
             }
             continue;
         }
@@ -291,6 +256,85 @@ void * HostEventThread(void * arg)
 }
 
 } // namespace
+
+void BleEventHandler(uint16_t event, matter_ble_conn_t conn, uint16_t value, const void * data, uint16_t len)
+{
+    switch (event)
+    {
+    case MATTER_BLE_EVENT_CONNECTED:
+        ChipLogProgress(DeviceLayer, "CHIPoBLE: GAP connected callback (err=0x%02x)", value);
+        if (BLEManagerImpl::sInstance.mFlags.Has(BLEManagerImpl::Flags::kChipoBleGattServiceRegister))
+        {
+            matter_ble_conn_t connRef = matter_ble_conn_ref(conn);
+            if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleConnected, connRef, value, nullptr))
+            {
+                matter_ble_conn_unref(connRef);
+            }
+        }
+        break;
+
+    case MATTER_BLE_EVENT_DISCONNECTED:
+        ChipLogProgress(DeviceLayer, "CHIPoBLE: GAP disconnected callback (reason=0x%02x)", value);
+        if (BLEManagerImpl::sInstance.mFlags.Has(BLEManagerImpl::Flags::kChipoBleGattServiceRegister))
+        {
+            matter_ble_conn_t connRef = matter_ble_conn_ref(conn);
+            if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleDisconnected, connRef, value, nullptr))
+            {
+                matter_ble_conn_unref(connRef);
+            }
+        }
+        break;
+
+    case MATTER_BLE_EVENT_CCC_WRITE:
+    {
+        matter_ble_conn_t connRef = matter_ble_conn_ref(conn);
+        if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleCCCWrite, connRef, value, nullptr))
+        {
+            matter_ble_conn_unref(connRef);
+        }
+        break;
+    }
+
+    case MATTER_BLE_EVENT_C1_WRITE:
+    {
+        PacketBufferHandle packetBuf = PacketBufferHandle::NewWithData(data, len);
+        matter_ble_conn_t connRef    = matter_ble_conn_ref(conn);
+
+        if (packetBuf.IsNull())
+        {
+            if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleOutOfBuffersEvent, connRef, 0, nullptr))
+            {
+                matter_ble_conn_unref(connRef);
+            }
+            break;
+        }
+
+        chip::System::PacketBuffer * packetData = std::move(packetBuf).UnsafeRelease();
+
+        if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleC1WriteEvent, connRef, 0, packetData))
+        {
+            // Queue full: drop the write rather than leak the reference and buffer.
+            matter_ble_conn_unref(connRef);
+            PacketBufferHandle::Adopt(packetData);
+        }
+        break;
+    }
+
+    case MATTER_BLE_EVENT_C2_IND_DONE:
+    {
+        matter_ble_conn_t connRef = matter_ble_conn_ref(conn);
+        if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleC2IndDoneEvent, connRef, value, nullptr))
+        {
+            matter_ble_conn_unref(connRef);
+        }
+        break;
+    }
+
+    default:
+        ChipLogError(DeviceLayer, "CHIPoBLE: dropping unknown BLE event %u", static_cast<unsigned>(event));
+        break;
+    }
+}
 
 BLEManagerImpl BLEManagerImpl::sInstance;
 
@@ -305,12 +349,8 @@ CHIP_ERROR BLEManagerImpl::_Init()
                     static_cast<int>(CHIP_DEVICE_CONFIG_CHIPOBLE_ENABLE_ADVERTISING_AUTOSTART));
 
     memset(mSubscribedConns, 0, sizeof(mSubscribedConns));
-    memset(mIndicateParams, 0, sizeof(mIndicateParams));
 
-    memset(&mConnCallbacks, 0, sizeof(mConnCallbacks));
-    mConnCallbacks.connected    = HandleConnect;
-    mConnCallbacks.disconnected = HandleDisconnect;
-    bt_conn_cb_register(&mConnCallbacks);
+    matter_ble_set_event_handler(BleEventHandler);
 
     // Start the bridge that carries Bluetooth callbacks into the CHIP event
     // loop; see the comment on QueueHostEvent() for why they cannot post
@@ -347,9 +387,7 @@ void BLEManagerImpl::_Shutdown()
     TEMPORARY_RETURN_IGNORED StopAdvertising();
     TEMPORARY_RETURN_IGNORED UnregisterGattService();
 
-    // zblue 3.0.1 has no bt_conn_cb_unregister(): the callbacks stay
-    // registered, which is harmless because the manager never goes away.
-    bt_disable();
+    matter_ble_shutdown();
 }
 
 void BLEManagerImpl::DriveBLEState(intptr_t arg)
@@ -419,17 +457,8 @@ void BLEManagerImpl::DriveBLEState()
 
 CHIP_ERROR BLEManagerImpl::PrepareAdvertisingData()
 {
-    const char * name      = bt_get_name();
-    const uint8_t nameSize = static_cast<uint8_t>(strlen(name));
-
-    chip::Encoding::LittleEndian::Put16(sServiceData.uuid, UUID16_CHIPoBLEService.val);
+    chip::Encoding::LittleEndian::Put16(sServiceData.uuid, kChipoBleServiceUuid);
     ReturnErrorOnFailure(ConfigurationMgr().GetBLEDeviceIdentificationInfo(sServiceData.deviceIdInfo));
-
-    sAdvertisingData[0] = BT_DATA(BT_DATA_FLAGS, &kAdvertisingFlags, sizeof(kAdvertisingFlags));
-    sAdvertisingData[1] = BT_DATA(BT_DATA_SVC_DATA16, &sServiceData, sizeof(sServiceData));
-
-    sScanResponseData[0] = BT_DATA(BT_DATA_NAME_COMPLETE, name, nameSize);
-    sScanResponseDataLen = nameSize ? 1 : 0;
 
     return CHIP_NO_ERROR;
 }
@@ -438,7 +467,7 @@ CHIP_ERROR BLEManagerImpl::RegisterGattService()
 {
     if (!mFlags.Has(Flags::kChipoBleGattServiceRegister))
     {
-        int err = bt_gatt_service_register(&sChipoBleService);
+        int err = matter_ble_gatt_service_register();
         if (err != 0)
         {
             ChipLogError(DeviceLayer, "Failed to register CHIPoBLE GATT service: %d", err);
@@ -456,7 +485,7 @@ CHIP_ERROR BLEManagerImpl::UnregisterGattService()
 {
     if (mFlags.Has(Flags::kChipoBleGattServiceRegister))
     {
-        int err = bt_gatt_service_unregister(&sChipoBleService);
+        int err = matter_ble_gatt_service_unregister();
         if (err != 0)
         {
             ChipLogError(DeviceLayer, "Failed to unregister CHIPoBLE GATT service: %d", err);
@@ -474,7 +503,7 @@ CHIP_ERROR BLEManagerImpl::StartAdvertising()
     // Bring the Bluetooth host up: the platform port owns the stack bring-up
     // (readiness check, controller enable, identity reporting) and is
     // idempotent, so it is fine to call on every (re)start of advertising.
-    int initErr = chip_platform_ble_init();
+    int initErr = matter_ble_init();
     ChipLogProgress(DeviceLayer, "CHIPoBLE: platform BLE bring-up -> %d", initErr);
     VerifyOrReturnError(initErr == 0, MapBleError(initErr));
 
@@ -500,17 +529,8 @@ CHIP_ERROR BLEManagerImpl::StartAdvertising()
     ChipLogProgress(DeviceLayer, "CHIPoBLE: GATT service registration -> %" CHIP_ERROR_FORMAT, gattErr.Format());
     ReturnErrorOnFailure(gattErr);
 
-    /* BT_LE_ADV_CONN expands to a compound literal, which C++ makes a
-     * temporary -- and a temporary's address cannot be taken for a call.  The
-     * initializer form below fills a real object instead, with the same
-     * parameters BT_LE_ADV_CONN carries.
-     */
-    struct bt_le_adv_param advParam =
-        BT_LE_ADV_PARAM_INIT(BT_LE_ADV_OPT_CONNECTABLE, BT_GAP_ADV_FAST_INT_MIN_2, BT_GAP_ADV_FAST_INT_MAX_2, nullptr);
-
-    int err = bt_le_adv_start(&advParam, sAdvertisingData, ARRAY_SIZE(sAdvertisingData),
-                              sScanResponseDataLen ? sScanResponseData : nullptr, sScanResponseDataLen);
-    ChipLogProgress(DeviceLayer, "CHIPoBLE: bt_le_adv_start() -> %d", err);
+    int err = matter_ble_adv_start(&sServiceData, sizeof(sServiceData));
+    ChipLogProgress(DeviceLayer, "CHIPoBLE: matter_ble_adv_start() -> %d", err);
     VerifyOrReturnError(err == 0, MapBleError(err));
 
     if (!mFlags.Has(Flags::kAdvertising))
@@ -542,7 +562,7 @@ CHIP_ERROR BLEManagerImpl::StopAdvertising()
 {
     if (mFlags.Has(Flags::kAdvertising))
     {
-        int err = bt_le_adv_stop();
+        int err = matter_ble_adv_stop();
         if (err != 0)
         {
             ChipLogError(DeviceLayer, "Failed to stop CHIPoBLE advertising: %d", err);
@@ -604,7 +624,7 @@ CHIP_ERROR BLEManagerImpl::_SetAdvertisingMode(BLEAdvertisingMode mode)
 
 CHIP_ERROR BLEManagerImpl::_GetDeviceName(char * buf, size_t bufSize)
 {
-    Platform::CopyString(buf, bufSize, bt_get_name());
+    Platform::CopyString(buf, bufSize, matter_ble_get_name());
 
     return CHIP_NO_ERROR;
 }
@@ -612,39 +632,39 @@ CHIP_ERROR BLEManagerImpl::_GetDeviceName(char * buf, size_t bufSize)
 CHIP_ERROR BLEManagerImpl::_SetDeviceName(const char * deviceName)
 {
     ChipLogDetail(DeviceLayer, "Device name set to: %s", deviceName);
-    return MapBleError(bt_set_name(deviceName));
+    return MapBleError(matter_ble_set_name(deviceName));
 }
 
-bool BLEManagerImpl::IsSubscribed(struct bt_conn * conn)
+bool BLEManagerImpl::IsSubscribed(matter_ble_conn_t conn)
 {
-    return mSubscribedConns[bt_conn_index(conn)];
+    return mSubscribedConns[matter_ble_conn_index(conn)];
 }
 
-bool BLEManagerImpl::SetSubscribed(struct bt_conn * conn)
+bool BLEManagerImpl::SetSubscribed(matter_ble_conn_t conn)
 {
-    uint8_t index           = bt_conn_index(conn);
+    uint8_t index           = matter_ble_conn_index(conn);
     bool isSubscribed       = mSubscribedConns[index];
     mSubscribedConns[index] = true;
 
     // If we were not subscribed previously, increment the reference counter of the connection.
     if (!isSubscribed)
     {
-        bt_conn_ref(conn);
+        matter_ble_conn_ref(conn);
     }
 
     return !isSubscribed;
 }
 
-bool BLEManagerImpl::UnsetSubscribed(struct bt_conn * conn)
+bool BLEManagerImpl::UnsetSubscribed(matter_ble_conn_t conn)
 {
-    uint8_t index           = bt_conn_index(conn);
+    uint8_t index           = matter_ble_conn_index(conn);
     bool isSubscribed       = mSubscribedConns[index];
     mSubscribedConns[index] = false;
 
     // If we were subscribed previously, decrement the reference counter of the connection.
     if (isSubscribed)
     {
-        bt_conn_unref(conn);
+        matter_ble_conn_unref(conn);
     }
 
     return isSubscribed;
@@ -654,9 +674,9 @@ CHIP_ERROR BLEManagerImpl::HandleGAPConnect(const ChipDeviceEvent * event)
 {
     const BleConnEventType * connEvent = &event->Platform.BleConnEvent;
 
-    if (connEvent->HciResult == BT_HCI_ERR_SUCCESS)
+    if (connEvent->HciResult == kHciErrSuccess)
     {
-        ChipLogProgress(DeviceLayer, "BLE connection established (ConnId: 0x%02x)", bt_conn_index(connEvent->BtConn));
+        ChipLogProgress(DeviceLayer, "BLE connection established (ConnId: 0x%02x)", matter_ble_conn_index(connEvent->BtConn));
         mMatterConnNum++;
     }
     else
@@ -667,7 +687,7 @@ CHIP_ERROR BLEManagerImpl::HandleGAPConnect(const ChipDeviceEvent * event)
     mFlags.Set(Flags::kAdvertisingRefreshNeeded);
     TEMPORARY_RETURN_IGNORED PlatformMgr().ScheduleWork(DriveBLEState, 0);
 
-    bt_conn_unref(connEvent->BtConn);
+    matter_ble_conn_unref(connEvent->BtConn);
 
     return CHIP_NO_ERROR;
 }
@@ -690,12 +710,12 @@ CHIP_ERROR BLEManagerImpl::HandleGAPDisconnect(const ChipDeviceEvent * event)
         CHIP_ERROR disconReason;
         switch (connEvent->HciResult)
         {
-        case BT_HCI_ERR_REMOTE_USER_TERM_CONN:
+        case kHciErrRemoteUserTermConn:
             // Do not treat proper connection termination as an error and exit.
             VerifyOrExit(!ConfigurationMgr().IsFullyProvisioned(), );
             disconReason = BLE_ERROR_REMOTE_DEVICE_DISCONNECTED;
             break;
-        case BT_HCI_ERR_LOCALHOST_TERM_CONN:
+        case kHciErrLocalhostTermConn:
             disconReason = BLE_ERROR_APP_CLOSED_CONNECTION;
             break;
         default:
@@ -706,7 +726,7 @@ CHIP_ERROR BLEManagerImpl::HandleGAPDisconnect(const ChipDeviceEvent * event)
     }
 
 exit:
-    bt_conn_unref(connEvent->BtConn);
+    matter_ble_conn_unref(connEvent->BtConn);
 
     ChipDeviceEvent disconnectEvent;
     disconnectEvent.Type = DeviceEventType::kCHIPoBLEConnectionClosed;
@@ -724,17 +744,17 @@ CHIP_ERROR BLEManagerImpl::HandleTXCharCCCDWrite(const ChipDeviceEvent * event)
 {
     const BleCCCWriteEventType * writeEvent = &event->Platform.BleCCCWriteEvent;
 
-    ChipLogProgress(DeviceLayer, "CHIPoBLE: ConnId 0x%02x, new CCCD value 0x%04x", bt_conn_index(writeEvent->BtConn),
+    ChipLogProgress(DeviceLayer, "CHIPoBLE: ConnId 0x%02x, new CCCD value 0x%04x", matter_ble_conn_index(writeEvent->BtConn),
                     writeEvent->Value);
 
     // If the client has requested to enable indications and if it is not yet subscribed
-    if (writeEvent->Value == BT_GATT_CCC_INDICATE && SetSubscribed(writeEvent->BtConn))
+    if (writeEvent->Value == kCccIndicateValue && SetSubscribed(writeEvent->BtConn))
     {
-        // Alert the BLE layer that CHIPoBLE "subscribe" has been received and increment the bt_conn reference counter.
+        // Alert the BLE layer that CHIPoBLE "subscribe" has been received and increment the connection reference counter.
         HandleSubscribeReceived(writeEvent->BtConn, &CHIP_BLE_SVC_ID, &Ble::CHIP_BLE_CHAR_2_UUID);
 
         ChipLogProgress(DeviceLayer, "CHIPoBLE connection established (ConnId: 0x%02x, GATT MTU: %u)",
-                        bt_conn_index(writeEvent->BtConn), GetMTU(writeEvent->BtConn));
+                        matter_ble_conn_index(writeEvent->BtConn), GetMTU(writeEvent->BtConn));
 
         // Post a CHIPoBLEConnectionEstablished event to the DeviceLayer and the application.
         {
@@ -751,7 +771,7 @@ CHIP_ERROR BLEManagerImpl::HandleTXCharCCCDWrite(const ChipDeviceEvent * event)
         }
     }
 
-    bt_conn_unref(writeEvent->BtConn);
+    matter_ble_conn_unref(writeEvent->BtConn);
 
     return CHIP_NO_ERROR;
 }
@@ -761,12 +781,12 @@ CHIP_ERROR BLEManagerImpl::HandleRXCharWrite(const ChipDeviceEvent * event)
     const BleC1WriteEventType * c1WriteEvent = &event->Platform.BleC1WriteEvent;
 
     ChipLogProgress(DeviceLayer, "CHIPoBLE: write on C1 (ConnId 0x%02x, %u bytes)",
-                    bt_conn_index(c1WriteEvent->BtConn),
+                    matter_ble_conn_index(c1WriteEvent->BtConn),
                     static_cast<unsigned>(c1WriteEvent->Data ? c1WriteEvent->Data->DataLength() : 0));
 
     HandleWriteReceived(c1WriteEvent->BtConn, &CHIP_BLE_SVC_ID, &Ble::CHIP_BLE_CHAR_1_UUID,
                         PacketBufferHandle::Adopt(c1WriteEvent->Data));
-    bt_conn_unref(c1WriteEvent->BtConn);
+    matter_ble_conn_unref(c1WriteEvent->BtConn);
 
     return CHIP_NO_ERROR;
 }
@@ -776,11 +796,11 @@ CHIP_ERROR BLEManagerImpl::HandleTXCharComplete(const ChipDeviceEvent * event)
     const BleC2IndDoneEventType * c2IndDoneEvent = &event->Platform.BleC2IndDoneEvent;
 
     ChipLogDetail(DeviceLayer, "Indication for CHIPoBLE TX characteristic done (ConnId 0x%02x, result 0x%02x)",
-                  bt_conn_index(c2IndDoneEvent->BtConn), c2IndDoneEvent->Result);
+                  matter_ble_conn_index(c2IndDoneEvent->BtConn), c2IndDoneEvent->Result);
 
     // Signal the BLE Layer that the outstanding indication is complete.
     HandleIndicationConfirmation(c2IndDoneEvent->BtConn, &CHIP_BLE_SVC_ID, &Ble::CHIP_BLE_CHAR_2_UUID);
-    bt_conn_unref(c2IndDoneEvent->BtConn);
+    matter_ble_conn_unref(c2IndDoneEvent->BtConn);
 
     return CHIP_NO_ERROR;
 }
@@ -838,13 +858,13 @@ uint16_t BLEManagerImpl::_NumConnections(void)
 
 CHIP_ERROR BLEManagerImpl::CloseConnection(BLE_CONNECTION_OBJECT conId)
 {
-    ChipLogProgress(DeviceLayer, "Closing BLE GATT connection (ConnId %02x)", bt_conn_index(conId));
-    return MapBleError(bt_conn_disconnect(conId, BT_HCI_ERR_REMOTE_USER_TERM_CONN));
+    ChipLogProgress(DeviceLayer, "Closing BLE GATT connection (ConnId %02x)", matter_ble_conn_index(conId));
+    return MapBleError(matter_ble_conn_disconnect(conId));
 }
 
 uint16_t BLEManagerImpl::GetMTU(BLE_CONNECTION_OBJECT conId) const
 {
-    return bt_gatt_get_mtu(conId);
+    return matter_ble_conn_get_mtu(conId);
 }
 
 CHIP_ERROR BLEManagerImpl::SubscribeCharacteristic(BLE_CONNECTION_OBJECT conId, const ChipBleUUID * svcId,
@@ -864,24 +884,18 @@ CHIP_ERROR BLEManagerImpl::UnsubscribeCharacteristic(BLE_CONNECTION_OBJECT conId
 CHIP_ERROR BLEManagerImpl::SendIndication(BLE_CONNECTION_OBJECT conId, const ChipBleUUID * svcId, const ChipBleUUID * charId,
                                           PacketBufferHandle pBuf)
 {
-    CHIP_ERROR err                   = CHIP_NO_ERROR;
-    uint8_t index                    = bt_conn_index(conId);
-    bt_gatt_indicate_params * params = &mIndicateParams[index];
-    int status                       = 0;
+    CHIP_ERROR err = CHIP_NO_ERROR;
+    uint8_t index  = matter_ble_conn_index(conId);
+    int status     = 0;
 
     VerifyOrExit(IsSubscribed(conId) == true, err = CHIP_ERROR_INVALID_ARGUMENT);
 
     ChipLogDetail(DeviceLayer, "Sending indication for CHIPoBLE TX characteristic (ConnId %02x, len %u)", index,
                   pBuf->DataLength());
 
-    params->uuid = nullptr;
-    params->attr = &sChipoBleAttributes[kCHIPoBLE_TX_Char_AttributeIndex];
-    params->func = HandleTXIndicated;
-    params->data = pBuf->Start();
     VerifyOrExit(CanCastTo<uint16_t>(pBuf->DataLength()), err = CHIP_ERROR_MESSAGE_TOO_LONG);
-    params->len = static_cast<uint16_t>(pBuf->DataLength());
 
-    status = bt_gatt_indicate(conId, params);
+    status = matter_ble_indicate(conId, pBuf->Start(), static_cast<uint16_t>(pBuf->DataLength()));
     VerifyOrExit(status == 0, err = MapBleError(status));
 
 exit:
@@ -898,109 +912,6 @@ CHIP_ERROR BLEManagerImpl::SendWriteRequest(BLE_CONNECTION_OBJECT conId, const C
 void BLEManagerImpl::NotifyChipConnectionClosed(BLE_CONNECTION_OBJECT conId)
 {
     TEMPORARY_RETURN_IGNORED CloseConnection(conId);
-}
-
-ssize_t BLEManagerImpl::HandleRXWrite(struct bt_conn * conId, const struct bt_gatt_attr * attr, const void * buf, uint16_t len,
-                                      uint16_t offset, uint8_t flags)
-{
-    PacketBufferHandle packetBuf = PacketBufferHandle::NewWithData(buf, len);
-
-    if (packetBuf.IsNull())
-    {
-        QueueHostEvent(DeviceEventType::kPlatformNuttxBleOutOfBuffersEvent, bt_conn_ref(conId), 0, nullptr);
-        return len;
-    }
-
-    struct bt_conn * conn          = bt_conn_ref(conId);
-    chip::System::PacketBuffer * data = std::move(packetBuf).UnsafeRelease();
-
-    if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleC1WriteEvent, conn, 0, data))
-    {
-        // Queue full: drop the write rather than leak the reference and buffer.
-        bt_conn_unref(conn);
-        PacketBufferHandle::Adopt(data);
-    }
-
-    return len;
-}
-
-ssize_t BLEManagerImpl::HandleTXCCCWrite(struct bt_conn * conId, const struct bt_gatt_attr * attr, uint16_t value)
-{
-    if (value != BT_GATT_CCC_INDICATE && value != 0)
-    {
-        return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
-    }
-
-    struct bt_conn * conn = bt_conn_ref(conId);
-
-    if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleCCCWrite, conn, value, nullptr))
-    {
-        bt_conn_unref(conn);
-    }
-
-    return sizeof(value);
-}
-
-void BLEManagerImpl::HandleTXIndicated(struct bt_conn * conId, bt_gatt_indicate_params * params, uint8_t err)
-{
-    struct bt_conn * conn = bt_conn_ref(conId);
-
-    if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleC2IndDoneEvent, conn, err, nullptr))
-    {
-        bt_conn_unref(conn);
-    }
-}
-
-void BLEManagerImpl::HandleConnect(struct bt_conn * conId, uint8_t err)
-{
-    bt_conn_info btInfo;
-
-    ChipLogProgress(DeviceLayer, "CHIPoBLE: GAP connected callback (err=0x%02x)", err);
-
-    // Runs on a zblue host thread: it must not touch CHIP state, and in
-    // particular must not take the CHIP stack lock -- that is a second thread
-    // contending for the stack mutex, which is what the queue below exists to
-    // avoid (see the comment on QueueHostEvent).
-    VerifyOrExit(bt_conn_get_info(conId, &btInfo) == 0, );
-    VerifyOrExit(btInfo.role == BT_CONN_ROLE_PERIPHERAL, );
-
-    // Don't handle BLE connecting events when it is not related to CHIPoBLE.
-    VerifyOrExit(sInstance.mFlags.Has(Flags::kChipoBleGattServiceRegister), );
-
-    {
-        struct bt_conn * conn = bt_conn_ref(conId);
-
-        if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleConnected, conn, err, nullptr))
-        {
-            bt_conn_unref(conn);
-        }
-    }
-
-exit:
-    return;
-}
-
-void BLEManagerImpl::HandleDisconnect(struct bt_conn * conId, uint8_t reason)
-{
-    bt_conn_info btInfo;
-
-    ChipLogProgress(DeviceLayer, "CHIPoBLE: GAP disconnected callback (reason=0x%02x)", reason);
-
-    VerifyOrExit(bt_conn_get_info(conId, &btInfo) == 0, );
-    VerifyOrExit(btInfo.role == BT_CONN_ROLE_PERIPHERAL, );
-    VerifyOrExit(sInstance.mFlags.Has(Flags::kChipoBleGattServiceRegister), );
-
-    {
-        struct bt_conn * conn = bt_conn_ref(conId);
-
-        if (!QueueHostEvent(DeviceEventType::kPlatformNuttxBleDisconnected, conn, reason, nullptr))
-        {
-            bt_conn_unref(conn);
-        }
-    }
-
-exit:
-    return;
 }
 
 } // namespace Internal

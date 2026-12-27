@@ -162,7 +162,7 @@ CHIP_ERROR ConfigurationManagerImpl::GetPrimaryWiFiMACAddress(uint8_t * buf)
 
     VerifyOrReturnError(result == 0, CHIP_ERROR_POSIX(ioErr));
 
-    memcpy(buf, ifr.ifr_hwaddr.sa_data, ConfigurationManager::kEthernetMACAddressLength);
+    memcpy(buf, ifr.ifr_hwaddr.sa_data, ConfigurationManager::kPrimaryMACAddressLength);
 
     return CHIP_NO_ERROR;
 }

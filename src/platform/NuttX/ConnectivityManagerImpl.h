@@ -51,7 +51,9 @@
 #endif
 
 #include <platform/NetworkCommissioning.h>
+#if CHIP_DEVICE_CONFIG_ENABLE_WPA
 #include <platform/NuttX/NetworkCommissioningDriver.h>
+#endif
 #include <vector>
 
 namespace chip {
@@ -159,7 +161,9 @@ private:
 #endif
 
 public:
+#if CHIP_DEVICE_CONFIG_ENABLE_ETHERNET
     const char * GetEthernetIfName() { return (mEthIfName[0] == '\0') ? nullptr : mEthIfName; }
+#endif
 
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
     const char * GetWiFiIfName() { return (sWiFiIfName[0] == '\0') ? nullptr : sWiFiIfName; }
@@ -235,7 +239,10 @@ private:
 
     // ===== Private members reserved for use by this class only.
 
+#if CHIP_DEVICE_CONFIG_ENABLE_ETHERNET
     char mEthIfName[Inet::InterfaceId::kMaxIfNameLength];
+#endif
+
 
 #if CHIP_DEVICE_CONFIG_ENABLE_WPA
     ConnectivityManager::WiFiStationMode mWiFiStationMode;

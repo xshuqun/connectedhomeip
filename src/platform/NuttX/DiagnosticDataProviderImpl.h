@@ -59,6 +59,7 @@ public:
     CHIP_ERROR GetNetworkInterfaces(NetworkInterface ** netifpp) override;
     void ReleaseNetworkInterfaces(NetworkInterface * netifp) override;
 
+#if CHIP_DEVICE_CONFIG_ENABLE_ETHERNET
     CHIP_ERROR GetEthPHYRate(app::Clusters::EthernetNetworkDiagnostics::PHYRateEnum & pHYRate) override;
     CHIP_ERROR GetEthFullDuplex(bool & fullDuplex) override;
     CHIP_ERROR GetEthTimeSinceReset(uint64_t & timeSinceReset) override;
@@ -68,6 +69,7 @@ public:
     CHIP_ERROR GetEthCollisionCount(uint64_t & collisionCount) override;
     CHIP_ERROR GetEthOverrunCount(uint64_t & overrunCount) override;
     CHIP_ERROR ResetEthNetworkDiagnosticsCounts() override;
+#endif
 
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
     CHIP_ERROR GetWiFiChannelNumber(uint16_t & channelNumber) override;

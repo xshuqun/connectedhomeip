@@ -18,22 +18,13 @@
 
 /**
  *    @file
- *          Key value storage for NuttX on the Realtek RTL8710F (openvela).
- *
- *          The store itself (percent-encoding of Matter keys, /data/kv path
- *          and the SDK rt_kv_* calls on the on-chip SPI NOR littlefs
- *          partition) lives in the SDK porting layer
- *          (vendor/realtek/apps/matter/src/matter_kvs.cpp, matter_kvs_*).
- *          This file only adapts the Matter KeyValueStoreManager contract to
- *          that C API: value/offset/read-length handling and CHIP_ERROR
- *          translation.
+ *          KeyValueStoreManagerImpl for the openvela NuttX overlay. The
+ *          persistent store is implemented by the SDK matter_kvs_* API.
  */
 
-/* KeyValueStoreManager.h has to come first: it is what pulls in this file's
- * header (through KEYVALUESTOREMANAGERIMPL_HEADER) and then defines the inline
- * forwarding methods.  Including the impl header first would make that
- * recursive include a no-op, leaving KeyValueStoreManagerImpl incomplete when
- * the static_casts in those methods are compiled.
+/* KeyValueStoreManager.h must come first so it can pull in this file's
+ * header through KEYVALUESTOREMANAGERIMPL_HEADER before defining the inline
+ * forwarding methods.
  */
 #include <platform/KeyValueStoreManager.h>
 
@@ -76,9 +67,6 @@ CHIP_ERROR KeyValueStoreManagerImpl::_Get(const char * key, void * value, size_t
 {
     int32_t stored = 0;
 
-    // matter_kvs_size() is the only call that tells "no such key" apart from
-    // "the key exists and holds zero bytes" -- matter_kvs_get() answers an
-    // error for both.
     ReturnErrorOnFailure(MapKvError(matter_kvs_size(key, &stored)));
 
     const size_t total = static_cast<size_t>(stored);
@@ -91,10 +79,7 @@ CHIP_ERROR KeyValueStoreManagerImpl::_Get(const char * key, void * value, size_t
         *read_bytes_size = 0;
     }
 
-    // Zero-length probe, used both by Matter itself (FailSafeNetworkConfig()
-    // and the WiFi driver ask whether a key is present) and by the KVS unit
-    // tests: an existing empty value reads back as success, anything else does
-    // not fit into the given buffer.
+    // Zero-length probe: succeed only when no bytes remain.
     if (value == nullptr || value_size == 0)
     {
         return (remaining == 0) ? CHIP_NO_ERROR : CHIP_ERROR_BUFFER_TOO_SMALL;
